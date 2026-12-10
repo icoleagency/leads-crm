@@ -23,7 +23,8 @@ export function authErr(e){
   if(/otp_expired|expired|invalid.*(link|token)/i.test(m)) return 'That sign-in link expired or was already used. Request a new one.'
   if(/email not confirmed/i.test(m)) return 'This login hasn\'t been confirmed yet. In Supabase → Authentication → Users, confirm the user (or re-create it with "Auto Confirm User").'
   if(/rate limit|too many|security purposes/i.test(m)) return 'Too many links sent for now — wait a bit and try again, or ask the owner for a sign-in link.'
-  if(/failed to fetch|network/i.test(m)) return 'Can\'t reach the server — check your connection and try again.'
+  if(/failed to fetch|network|load failed/i.test(m)) return 'Can\'t reach the database (Supabase). If your internet is fine, open your Supabase dashboard — if the project says Paused, click Restore and try again in a few minutes. (Detail: '+m+')'
+  if(m==='{}' || (e && e.name==='AuthRetryableFetchError')) return 'Supabase had a problem sending the email (status '+((e&&e.status)||'?')+'). Check Supabase → Authentication → Logs for the reason.'
   return m || 'Something went wrong.'
 }
 
