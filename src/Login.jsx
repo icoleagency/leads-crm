@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
-import { fetchAccess, signIn, signOut, sendReset, setPassword, authErr } from './auth'
+import { fetchAccess, sendLink, signOut, authErr } from './auth'
 import App from './App.jsx'
 
 const C = { ink:'#081019', navy:'#0b1826', panel:'#102434', line:'#1d3a4a', cream:'#f4f1ea', orange:'#ff6b1a', muted:'#88a0b4', green:'#3fd08a', red:'#e5573f', amber:'#f5b942' }
@@ -9,7 +9,7 @@ const box = { width:'100%', maxWidth:380, background:C.panel, border:'1px solid 
 const inp = { display:'block', width:'100%', boxSizing:'border-box', background:C.ink, border:'1px solid '+C.line, borderRadius:10, padding:'11px 12px', color:C.cream, fontSize:15, outline:'none', marginTop:5, fontFamily:'inherit' }
 const lab = { display:'block', color:C.muted, fontSize:12.5, marginTop:12 }
 const btn = { width:'100%', marginTop:18, background:C.orange, color:C.ink, border:'none', borderRadius:10, padding:'12px', fontSize:15, fontWeight:800, cursor:'pointer' }
-const link = { background:'none', border:'none', color:C.muted, fontSize:12.5, cursor:'pointer', marginTop:14, padding:0, textDecoration:'underline' }
+const link = { display:'block', margin:'14px auto 0', background:'none', border:'none', color:C.muted, fontSize:12.5, cursor:'pointer', padding:0, textDecoration:'underline' }
 const Logo = () => (
   <div style={{textAlign:'center',marginBottom:18}}>
     <div style={{fontFamily:'Georgia,serif',fontSize:24,fontWeight:800}}>WHOLESALE<span style={{color:C.orange}}>OS</span></div>
@@ -21,15 +21,11 @@ const Logo = () => (
 export default function AuthGate(){
   const [session,setSession] = useState(undefined)   // undefined = still checking
   const [access,setAccess] = useState(null)
-  const [recovery,setRecovery] = useState(false)
   const [err,setErr] = useState('')
 
   useEffect(()=>{
     supabase.auth.getSession().then(({ data })=>setSession(data.session||null))
-    const { data:{ subscription } } = supabase.auth.onAuthStateChange((event, s)=>{
-      if(event==='PASSWORD_RECOVERY') setRecovery(true)
-      setSession(s||null)
-    })
+    const { data:{ subscription } } = supabase.auth.onAuthStateChange((event, s)=>setSession(s||null))
     return ()=>subscription.unsubscribe()
   },[])
   useEffect(()=>{
@@ -41,7 +37,6 @@ export default function AuthGate(){
   },[session && session.user && session.user.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if(session===undefined) return <div style={page}><div style={{color:C.muted}}>Loading…</div></div>
-  if(recovery && session) return <NewPassword onDone={()=>setRecovery(false)}/>
   if(!session) return <SignIn/>
   if(err) return (
     <div style={page}><div style={box}><Logo/>
@@ -61,61 +56,49 @@ export default function AuthGate(){
   return <App access={{ ...access, email:session.user.email }} onSignOut={signOut}/>
 }
 
+// A sign-in link that failed comes back as #error=…&error_description=… in the address bar.
+function linkError(){
+  const h = new URLSearchParams(window.location.hash.slice(1)), q = new URLSearchParams(window.location.search)
+  const e = h.get('error_code') || h.get('error_description') || q.get('error_description')
+  if(!e) return null
+  window.history.replaceState(null, '', window.location.pathname)
+  return authErr(e)
+}
+
 function SignIn(){
-  const [mode,setMode] = useState('in')              // 'in' | 'reset'
   const [email,setEmail] = useState('')
-  const [pw,setPw] = useState('')
   const [busy,setBusy] = useState(false)
-  const [msg,setMsg] = useState(null)
+  const [sent,setSent] = useState(false)
+  const [msg,setMsg] = useState(()=>{ const e = linkError(); return e ? {ok:false,t:e} : null })
   async function submit(e){
     e.preventDefault(); setMsg(null)
-    if(!email.trim()) return setMsg({ok:false,t:'Enter your email.'})
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return setMsg({ok:false,t:'Enter your email.'})
     setBusy(true)
     try{
-      if(mode==='in'){ const { error } = await signIn(email, pw); if(error) throw error }
-      else { const { error } = await sendReset(email); if(error) throw error; setMsg({ok:true,t:'If that email has a login, a reset link is on its way. Open it on this device.'}) }
+      const { error } = await sendLink(email)
+      // An email with no login gets the same answer, so nobody can test which emails have access.
+      if(error && !/signups? not allowed|user not found|otp_disabled/i.test(error.message+' '+(error.code||''))) throw error
+      setSent(true)
     }catch(er){ setMsg({ok:false,t:authErr(er)}) }
     setBusy(false)
   }
-  return (
-    <div style={page}>
-      <form onSubmit={submit} style={box}>
-        <Logo/>
-        <div style={{fontSize:16,fontWeight:700}}>{mode==='in'?'Sign in':'Reset your password'}</div>
-        <label style={lab}>Email<input type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} style={inp} autoFocus/></label>
-        {mode==='in' && <label style={lab}>Password<input type="password" autoComplete="current-password" value={pw} onChange={e=>setPw(e.target.value)} style={inp}/></label>}
-        {msg && <div style={{color:msg.ok?C.green:C.red,fontSize:13,marginTop:12,lineHeight:1.45}}>{msg.t}</div>}
-        <button type="submit" disabled={busy} style={{...btn,opacity:busy?0.7:1}}>{busy?'One moment…':mode==='in'?'Sign in':'Send reset link'}</button>
-        <div style={{textAlign:'center'}}>
-          <button type="button" onClick={()=>{ setMode(mode==='in'?'reset':'in'); setMsg(null) }} style={link}>{mode==='in'?'Forgot your password?':'Back to sign in'}</button>
-        </div>
-      </form>
-    </div>
+  if(sent) return (
+    <div style={page}><div style={box}><Logo/>
+      <div style={{fontSize:16,fontWeight:700}}>Check your email</div>
+      <div style={{color:C.muted,fontSize:13.5,lineHeight:1.55,marginTop:8}}>If <b style={{color:C.cream}}>{email.trim()}</b> has access, a sign-in link is on its way. Tap it <b style={{color:C.cream}}>on this device</b> and you're in — you'll stay signed in here until you sign out.</div>
+      <div style={{color:C.muted,fontSize:12.5,lineHeight:1.5,marginTop:10}}>Nothing after a few minutes? Check spam, or ask the owner for a sign-in link.</div>
+      <button onClick={()=>{ setSent(false); setMsg(null) }} style={btn}>Use a different email</button>
+    </div></div>
   )
-}
-
-function NewPassword({onDone}){
-  const [pw,setPw] = useState(''), [pw2,setPw2] = useState('')
-  const [busy,setBusy] = useState(false), [msg,setMsg] = useState(null)
-  async function submit(e){
-    e.preventDefault(); setMsg(null)
-    if(pw.length<8) return setMsg({ok:false,t:'Use at least 8 characters.'})
-    if(pw!==pw2) return setMsg({ok:false,t:'The two passwords don\'t match.'})
-    setBusy(true)
-    const { error } = await setPassword(pw)
-    setBusy(false)
-    if(error) return setMsg({ok:false,t:authErr(error)})
-    onDone()
-  }
   return (
     <div style={page}>
       <form onSubmit={submit} style={box}>
         <Logo/>
-        <div style={{fontSize:16,fontWeight:700}}>Choose a new password</div>
-        <label style={lab}>New password<input type="password" autoComplete="new-password" value={pw} onChange={e=>setPw(e.target.value)} style={inp} autoFocus/></label>
-        <label style={lab}>Type it again<input type="password" autoComplete="new-password" value={pw2} onChange={e=>setPw2(e.target.value)} style={inp}/></label>
-        {msg && <div style={{color:msg.ok?C.green:C.red,fontSize:13,marginTop:12}}>{msg.t}</div>}
-        <button type="submit" disabled={busy} style={{...btn,opacity:busy?0.7:1}}>{busy?'Saving…':'Save password'}</button>
+        <div style={{fontSize:16,fontWeight:700}}>Sign in</div>
+        <div style={{color:C.muted,fontSize:13,marginTop:4,lineHeight:1.5}}>No password — we'll email you a sign-in link.</div>
+        <label style={lab}>Email<input type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} style={inp} autoFocus/></label>
+        {msg && <div style={{color:msg.ok?C.green:C.red,fontSize:13,marginTop:12,lineHeight:1.45}}>{msg.t}</div>}
+        <button type="submit" disabled={busy} style={{...btn,opacity:busy?0.7:1}}>{busy?'Sending…':'Email me a sign-in link'}</button>
       </form>
     </div>
   )

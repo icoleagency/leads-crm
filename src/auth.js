@@ -12,22 +12,22 @@ export async function fetchAccess(user){
   return { state:'ok', role:data.role, member_id:data.member_id }
 }
 
-export const signIn = (email, password) => supabase.auth.signInWithPassword({ email:email.trim(), password })
+// No passwords: we email a one-time sign-in link. shouldCreateUser:false means only people
+// the owner already added can get a link — typing a new email never creates an account.
+export const sendLink = email => supabase.auth.signInWithOtp({ email:email.trim().toLowerCase(), options:{ shouldCreateUser:false, emailRedirectTo:window.location.origin } })
 export const signOut = () => supabase.auth.signOut()
-export const sendReset = email => supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo:window.location.origin })
-export const setPassword = password => supabase.auth.updateUser({ password })
 
 export function authErr(e){
   const m = String((e && e.message) || e || '')
-  if(/invalid login|invalid credentials/i.test(m)) return 'That email and password don\'t match. Check for typos, or reset your password.'
+  if(/not authorized/i.test(m)) return 'Supabase won\'t email that address yet. Ask the owner for a sign-in link instead (VA Workspace → Manage team → Logins → Sign-in link).'
+  if(/otp_expired|expired|invalid.*(link|token)/i.test(m)) return 'That sign-in link expired or was already used. Request a new one.'
   if(/email not confirmed/i.test(m)) return 'This login hasn\'t been confirmed yet. In Supabase → Authentication → Users, confirm the user (or re-create it with "Auto Confirm User").'
-  if(/rate limit|too many/i.test(m)) return 'Too many tries — wait a minute and try again.'
+  if(/rate limit|too many|security purposes/i.test(m)) return 'Too many links sent for now — wait a bit and try again, or ask the owner for a sign-in link.'
   if(/failed to fetch|network/i.test(m)) return 'Can\'t reach the server — check your connection and try again.'
-  if(/password should be|at least/i.test(m)) return 'Use a longer password — at least 8 characters.'
   return m || 'Something went wrong.'
 }
 
-// Owner-only: create / reset / remove team logins through the team-access server function.
+// Owner-only: create / link / remove team logins and make sign-in links through the team-access server function.
 export async function teamAccess(action, payload={}){
   const { data:{ session } } = await supabase.auth.getSession()
   if(!session) throw new Error('Please sign in again.')
@@ -42,9 +42,4 @@ export async function listAccess(){
   const { data, error } = await supabase.from('crm_access').select('*').order('role').order('email')
   if(error) throw error
   return data||[]
-}
-export function tempPassword(){
-  const words = ['Maple','River','Stone','Cedar','Harbor','Falcon','Summit','Copper','Willow','Ember']
-  const a = new Uint32Array(3); crypto.getRandomValues(a)
-  return words[a[0]%words.length]+'-'+words[a[1]%words.length]+'-'+(1000+a[2]%9000)
 }

@@ -1,4 +1,4 @@
-// Owner-only: create, reset, link and remove WholesaleOS logins.
+// Owner-only: create, link and remove WholesaleOS logins, and make one-time sign-in links (no passwords).
 // The browser sends the signed-in user's token; we check they're an owner, then use the
 // SUPABASE_SERVICE_ROLE_KEY (set in Netlify, never sent to the browser) to manage logins.
 const json = (body, status=200) => new Response(JSON.stringify(body), { status, headers:{ 'content-type':'application/json', 'cache-control':'no-store' } })
@@ -32,12 +32,11 @@ export default async (req) => {
     if(b.action==='create'){
       const email = String(b.email||'').trim().toLowerCase()
       if(!EMAIL.test(email)) return json({ ok:false, error:'Enter a valid email.' }, 400)
-      if(String(b.password||'').length<8) return json({ ok:false, error:'Password needs at least 8 characters.' }, 400)
       let id = null, existed = false
-      const made = await call('/auth/v1/admin/users', { method:'POST', body:JSON.stringify({ email, password:b.password, email_confirm:true }) })
+      const made = await call('/auth/v1/admin/users', { method:'POST', body:JSON.stringify({ email, email_confirm:true }) })
       if(made.ok) id = (await made.json()).id
       else {
-        // already has a Supabase login -> find it, set the new password, give access
+        // already has a Supabase login -> find it and give access
         for(let page=1; page<=20 && !id; page++){
           const r = await call('/auth/v1/admin/users?page='+page+'&per_page=200'); if(!r.ok) break
           const users = (await r.json()).users||[]
@@ -46,18 +45,25 @@ export default async (req) => {
         }
         if(!id) return json({ ok:false, error:'Couldn\'t create that login: '+(await made.text()).slice(0,200) }, 400)
         existed = true
-        await call('/auth/v1/admin/users/'+id, { method:'PUT', body:JSON.stringify({ password:b.password, email_confirm:true }) })
+        await call('/auth/v1/admin/users/'+id, { method:'PUT', body:JSON.stringify({ email_confirm:true }) })
       }
       const up = await call('/rest/v1/crm_access?on_conflict=user_id', { method:'POST', headers:{ Prefer:'resolution=merge-duplicates' }, body:JSON.stringify({ user_id:id, email, role, member_id:role==='va'?member_id:null }) })
       if(!up.ok) throw new Error(await up.text())
       return json({ ok:true, user_id:id, existed })
     }
     if(!UUID.test(String(b.user_id||''))) return json({ ok:false, error:'Unknown login.' }, 400)
-    if(b.action==='reset'){
-      if(String(b.password||'').length<8) return json({ ok:false, error:'Password needs at least 8 characters.' }, 400)
-      const r = await call('/auth/v1/admin/users/'+b.user_id, { method:'PUT', body:JSON.stringify({ password:b.password }) })
+    if(b.action==='signin_link'){
+      // A one-time link the owner can text to a VA — works even when Supabase can't email them.
+      const acc = await call('/rest/v1/crm_access?select=email&user_id=eq.'+b.user_id)
+      const email = acc.ok ? ((await acc.json())[0]||{}).email : null
+      if(!email) return json({ ok:false, error:'That login no longer has access.' }, 404)
+      const origin = new URL(req.url).origin
+      const r = await call('/auth/v1/admin/generate_link', { method:'POST', body:JSON.stringify({ type:'magiclink', email, redirect_to:origin, options:{ redirect_to:origin } }) })
       if(!r.ok) throw new Error(await r.text())
-      return json({ ok:true })
+      const j = await r.json()
+      const link = j.action_link || (j.properties && j.properties.action_link)
+      if(!link) throw new Error('Supabase did not return a link')
+      return json({ ok:true, link, email })
     }
     if(b.action==='link'){
       const r = await call('/rest/v1/crm_access?user_id=eq.'+b.user_id, { method:'PATCH', body:JSON.stringify({ member_id }) })
