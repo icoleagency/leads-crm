@@ -3,7 +3,7 @@ import { money, STAGE } from './leadModel'
 import { ResearchLinks } from './LeadPanels'
 import { campaignName } from './team'
 import { TYPE_NAMES, guessType, STACK_COLOR, FIELDS, MAIN_FIELDS, autoMap, parseCsv, buildRecords, importList,
-  queryProps, fetchAllMatching, fetchStackStats, fetchLists, removeList, syncLeadStacks, sendToLeads, updateProperty, propertySignals, downloadCsv, stackErr, fmtPhone,
+  queryProps, fetchAllMatching, fetchStackStats, fetchLocations, normCounty, fetchLists, removeList, syncLeadStacks, sendToLeads, updateProperty, propertySignals, downloadCsv, stackErr, fmtPhone,
   rescore, scoreProperty, scoreLabel, skipTraceCsv, appendContacts, matchShare } from './stacking'
 
 const C = {
@@ -18,9 +18,17 @@ function saveFile(text, name){ const a=document.createElement('a'); a.href=URL.c
 const STATES = ['NJ','FL','DE','PA']
 const BLANK_F = { min:1, type:'', state:'', campaign:'', phone:false, hideLeads:false, q:'', sort:'score', minScore:0, equity:'', minValue:'', maxValue:'', ownerType:'', ownerLoc:'', minYears:'', filedWithin:'', addedWithin:'', noPhone:false }
 const withLoc = f => ({...f, absentee:f.ownerLoc==='absentee', outOfState:f.ownerLoc==='oos'})
+const STATE_LABEL = { FL:'Florida', NJ:'New Jersey', DE:'Delaware', PA:'Pennsylvania', MD:'Maryland', OH:'Ohio', '':'No state' }
+const LOC_KEY = 'ws_stack_loc'
+const readLoc = () => { try{ const v = JSON.parse(localStorage.getItem(LOC_KEY)||'{}'); return { state:v.state||'', county:v.county||'' } }catch{ return { state:'', county:'' } } }
+const saveLoc = v => { try{ localStorage.setItem(LOC_KEY, JSON.stringify(v)) }catch{ /* private mode */ } }
 
 export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMobile}){
   const [f,setF] = useState(BLANK_F)
+  const [loc,setLocRaw] = useState(readLoc)        // { state, county } — the tab you're on
+  const [places,setPlaces] = useState(null)        // counts per state / county
+  const setLoc = v => { setLocRaw(v); saveLoc(v) }
+  const scoped = x => ({ ...withLoc(x), state:loc.state, county:loc.county })
   const [rows,setRows] = useState([])
   const [count,setCount] = useState(0)
   const [stats,setStats] = useState(null)
@@ -38,16 +46,16 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
   const load = useCallback(async (filters, append, offset=0)=>{
     setLoading(true)
     try{
-      const { data, count:n, error } = await queryProps(withLoc(filters), offset, offset+PAGE-1)
+      const { data, count:n, error } = await queryProps(scoped(filters), offset, offset+PAGE-1)
       if(error) throw error
       setRows(r=>append ? [...r, ...(data||[])] : (data||[])); setCount(n||0); setErr('')
     }catch(e){ setErr(stackErr(e.message)) }
     setLoading(false)
-  },[])
+  },[loc]) // eslint-disable-line react-hooks/exhaustive-deps
   const loadMeta = useCallback(async ()=>{
-    try{ const [s,l] = await Promise.all([fetchStackStats(), fetchLists()]); setStats(s); setLists(l) }
+    try{ const [s,l,pl] = await Promise.all([fetchStackStats({ state:loc.state, county:loc.county }), fetchLists(), fetchLocations()]); setStats(s); setLists(l); setPlaces(pl) }
     catch(e){ setErr(stackErr(e.message)) }
-  },[])
+  },[loc])
   useEffect(()=>{ loadMeta() },[loadMeta])
   useEffect(()=>{
     const t = setTimeout(()=>{ load(f); setPicked(new Set()); setAllMatching(false) }, f.q ? 300 : 0)
@@ -97,7 +105,7 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
   async function doSend(){
     setBusy('send'); setMsg(null)
     try{
-      const props = allMatching ? await fetchAllMatching(withLoc(f)) : pickedRows
+      const props = allMatching ? await fetchAllMatching(scoped(f)) : pickedRows
       const r = await sendToLeads(props, { leads, campaign:sendCamp, onProgress:t=>setMsg({ok:true,t}) })
       setMsg({ok:true,t:'Sent to Leads: '+r.created+' new lead'+(r.created===1?'':'s')+(r.linked?' · '+r.linked+' matched existing leads':'')+(r.skipped?' · '+r.skipped+' already in Leads':'')+'.'})
       await reloadLeads(); refresh()
@@ -107,7 +115,7 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
   async function doExport(){
     setBusy('export'); setMsg(null)
     try{
-      const props = nPicked ? (allMatching ? await fetchAllMatching(withLoc(f)) : pickedRows) : await fetchAllMatching(withLoc(f))
+      const props = nPicked ? (allMatching ? await fetchAllMatching(scoped(f)) : pickedRows) : await fetchAllMatching(scoped(f))
       downloadCsv(props, 'stacked-list-'+new Date().toISOString().slice(0,10)+'.csv')
       setMsg({ok:true,t:'Exported '+props.length.toLocaleString()+' properties.'})
     }catch(e){ setMsg({ok:false,t:errText(e)}) }
@@ -116,7 +124,7 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
   async function doSkipExport(){
     setBusy('skip'); setMsg(null)
     try{
-      const props = await fetchAllMatching(withLoc({...f, noPhone:true, phone:false}), 20000)
+      const props = await fetchAllMatching(scoped({...f, noPhone:true, phone:false}), 20000)
       if(!props.length) throw new Error('Every property in this view already has a phone number.')
       saveFile(skipTraceCsv(props), 'skip-trace-'+new Date().toISOString().slice(0,10)+'.csv')
       setMsg({ok:true,t:'Exported '+props.length.toLocaleString()+' properties with no phone. Run them through your skip tracer, then upload the results with list type "Skip-trace results — add phones only".'})
@@ -132,7 +140,7 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
   }
 
   const tiles = stats ? [
-    ['Properties', stats.total, stats.phones.toLocaleString()+' with phones', C.cream, ()=>setF(BLANK_F), JSON.stringify(f)===JSON.stringify(BLANK_F)],
+    [loc.county&&loc.county!=='none'?loc.county+' properties':loc.state&&loc.state!=='none'?(STATE_LABEL[loc.state]||loc.state)+' properties':'Properties', stats.total, stats.phones.toLocaleString()+' with phones', C.cream, ()=>setF(BLANK_F), JSON.stringify(f)===JSON.stringify(BLANK_F)],
     ['Hot (score 70+)', stats.hot, stats.total?Math.round(stats.hot/stats.total*100)+'% of all':'', C.red, ()=>setF({...BLANK_F, minScore:70}), f.minScore===70],
     ['On 2+ lists', stats.s2, stats.s3.toLocaleString()+' on 3+', C.amber, ()=>setF({...BLANK_F, min:2}), f.min===2],
     ['Need skip trace', stats.noPhone, 'no phone number yet', C.blue, ()=>setF({...BLANK_F, noPhone:true}), f.noPhone],
@@ -152,7 +160,10 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
 
       {scoring && <div style={{...card,borderColor:C.blue+'55',color:C.blue,fontSize:13,marginBottom:14,padding:12}}>{scoring}</div>}
       {err && <div style={{...card,borderColor:C.red+'66',color:C.red,fontSize:13,marginBottom:14}}>{err} <button onClick={refresh} style={{...btn(false),marginLeft:8,padding:'4px 10px'}}>Retry</button></div>}
-      {showUpload && <Upload leads={leads} campaigns={campaigns} isMobile={isMobile} onDone={()=>{ refresh(); reloadLeads() }} card={card} inp={inp} btn={btn} cap={cap}/>}
+      {showUpload && <Upload leads={leads} campaigns={campaigns} isMobile={isMobile} places={places} loc={loc}
+        onDone={to=>{ if(to) setLoc(to); refresh(); reloadLeads() }} card={card} inp={inp} btn={btn} cap={cap}/>}
+
+      {places && Object.keys(places).length>0 && <LocTabs places={places} loc={loc} setLoc={setLoc} isMobile={isMobile}/>}
 
       {stats &&
       <div style={{display:'grid',gridTemplateColumns:isMobile?'1fr 1fr':'repeat(4,1fr)',gap:10,marginBottom:14}}>
@@ -165,7 +176,12 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
         ))}
       </div>}
 
-      {stats && stats.total===0 && !showUpload ?
+      {stats && stats.total===0 && !showUpload && (loc.state||loc.county) ?
+      <div style={{...card,textAlign:'center',padding:30,marginBottom:12}}>
+        <div style={{fontWeight:700,fontSize:15,marginBottom:6}}>Nothing in {loc.county&&loc.county!=='none'?loc.county+' County':STATE_LABEL[loc.state]||loc.state} yet</div>
+        <button onClick={()=>setLoc({state:'',county:''})} style={btn(false)}>Show all states</button>
+      </div> :
+      stats && stats.total===0 && !showUpload ?
       <div style={{...card,textAlign:'center',padding:36}}>
         <div style={{fontWeight:700,fontSize:16,marginBottom:6}}>No lists yet</div>
         <div style={{color:C.muted,fontSize:13.5,lineHeight:1.6,maxWidth:520,margin:'0 auto 16px'}}>Export a list from PropStream, PropWire or your county (tax delinquent, pre-foreclosure, absentee, vacant…) as a CSV and upload it. Upload a second list for the same county and you'll see the overlap stack up.</div>
@@ -179,10 +195,9 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
             <button key={n} onClick={()=>setFf('min',n)} style={{background:f.min===n?STACK_COLOR(n):'transparent',color:f.min===n?C.ink:C.muted,border:'1px solid '+(f.min===n?STACK_COLOR(n):C.line),borderRadius:20,padding:'5px 12px',fontSize:12,fontWeight:700,cursor:'pointer'}}>{n===1?'All':n+'+'}</button>
           ))}
         </div>
-        <div style={{display:'grid',gridTemplateColumns:isMobile?'1fr 1fr':'1.4fr 1fr .7fr 1fr',gap:8,marginTop:10}}>
+        <div style={{display:'grid',gridTemplateColumns:isMobile?'1fr 1fr':'1.4fr 1fr 1fr',gap:8,marginTop:10}}>
           <input value={f.q} onChange={e=>setFf('q',e.target.value)} placeholder="Search address, owner, city" style={{...inp,gridColumn:isMobile?'1/-1':'auto'}}/>
           <select value={f.type} onChange={e=>setFf('type',e.target.value)} style={inp}><option value="">All list types</option>{TYPE_NAMES.map(t=><option key={t}>{t}</option>)}</select>
-          <select value={f.state} onChange={e=>setFf('state',e.target.value)} style={inp}><option value="">All states</option>{STATES.map(s=><option key={s}>{s}</option>)}</select>
           <select value={f.campaign} onChange={e=>setFf('campaign',e.target.value)} style={inp}><option value="">All campaigns</option>{campaigns.map(c=><option key={c.id} value={String(c.id)}>{c.name}</option>)}<option value="none">No campaign</option></select>
         </div>
         <div style={{display:'grid',gridTemplateColumns:isMobile?'1fr 1fr':'repeat(5,minmax(0,1fr))',gap:8,marginTop:8}}>
@@ -261,6 +276,33 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
   )
 }
 
+// State tabs, then county tabs under the picked state. Counts come from your stacked properties.
+function LocTabs({places,loc,setLoc,isMobile}){
+  const states = Object.entries(places).sort((a,b)=>(a[0]===''?1:0)-(b[0]===''?1:0) || b[1].n-a[1].n)
+  const total = states.reduce((t,[,v])=>t+v.n,0)
+  const stKey = loc.state==='none' ? '' : loc.state
+  const cur = loc.state ? places[stKey] : null
+  const counties = cur ? Object.entries(cur.counties).sort((a,b)=>(a[0]===''?1:0)-(b[0]===''?1:0) || b[1]-a[1]) : []
+  const tab = (on, label, n, onClick, small) => (
+    <button key={label} onClick={onClick} style={{background:on?(small?C.orange+'22':C.orange):'transparent',color:on?(small?C.orange:C.ink):C.muted,border:'1px solid '+(on?C.orange:C.line),
+      borderRadius:small?16:9,padding:small?'4px 11px':'7px 14px',fontSize:small?12:13,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap',flex:'0 0 auto'}}>
+      {label} <span style={{opacity:0.7,fontWeight:600}}>{n.toLocaleString()}</span></button>)
+  return (
+    <div style={{marginBottom:12}}>
+      <div style={{display:'flex',gap:6,overflowX:'auto',paddingBottom:2}}>
+        {tab(!loc.state, 'All states', total, ()=>setLoc({state:'',county:''}))}
+        {states.map(([st,v])=>tab(stKey===st && !!loc.state, STATE_LABEL[st]||st, v.n, ()=>setLoc({state:st||'none',county:''})))}
+      </div>
+      {cur && counties.length>0 && !(counties.length===1 && counties[0][0]==='') &&
+      <div style={{display:'flex',gap:6,overflowX:'auto',marginTop:8,paddingBottom:2,alignItems:'center'}}>
+        {!isMobile && <span style={{color:C.muted,fontSize:11,textTransform:'uppercase',letterSpacing:1,marginRight:2}}>County</span>}
+        {tab(!loc.county, 'All '+(STATE_LABEL[stKey]||stKey||'—'), cur.n, ()=>setLoc({...loc,county:''}), true)}
+        {counties.map(([co,n])=>tab(co ? loc.county===co : loc.county==='none', co||'No county', n, ()=>setLoc({...loc,county:co||'none'}), true))}
+      </div>}
+    </div>
+  )
+}
+
 function TypeChip({t}){
   return <span style={{display:'inline-block',background:C.blue+'1a',color:C.blue,border:'1px solid '+C.blue+'44',borderRadius:6,padding:'1px 7px',fontSize:11,fontWeight:600,marginRight:4,marginTop:3,whiteSpace:'nowrap'}}>{t}</span>
 }
@@ -309,13 +351,15 @@ function PropRow({p,picked,onPick,open,onOpen,leads,isMobile}){
   )
 }
 
-function Upload({leads,campaigns,isMobile,onDone,card,inp,btn,cap}){
+function Upload({leads,campaigns,isMobile,places,loc,onDone,card,inp,btn,cap}){
   const [file,setFile] = useState(null)
   const [parsed,setParsed] = useState(null)   // { headers, rows }
   const [map,setMap] = useState({})
   const [name,setName] = useState('')
   const [type,setType] = useState('Other')
   const [campaign,setCampaign] = useState('')
+  const [upState,setUpState] = useState(loc.state&&loc.state!=='none'?loc.state:'')
+  const [upCounty,setUpCounty] = useState(loc.county&&loc.county!=='none'?loc.county:'')
   const [showMap,setShowMap] = useState(false)
   const [status,setStatus] = useState(null)
   const [busy,setBusy] = useState(false)
@@ -335,9 +379,24 @@ function Upload({leads,campaigns,isMobile,onDone,card,inp,btn,cap}){
     }catch(er){ setParsed(null); setStatus({ok:false,t:"Couldn't read that file: "+er.message}) }
   }
   const built = parsed && map.address ? buildRecords(parsed.rows, map) : null
+  // What the file itself says about state / county (most common value), and how many rows say nothing.
+  const fileLoc = (()=>{
+    if(!built) return null
+    const top = k => { const c={}; for(const r of built.records) if(r[k]) c[r[k]]=(c[r[k]]||0)+1; return Object.entries(c).sort((a,b)=>b[1]-a[1]) }
+    const st = top('state'), co = top('county')
+    return { st, co, noCounty:built.records.filter(r=>!r.county).length, noState:built.records.filter(r=>!r.state).length }
+  })()
+  useEffect(()=>{
+    if(!fileLoc) return
+    if(!upState && fileLoc.st[0]) setUpState(fileLoc.st[0][0])
+    if(!upCounty && fileLoc.co[0]) setUpCounty(fileLoc.co[0][0])
+  },[parsed, map]) // eslint-disable-line react-hooks/exhaustive-deps
+  const knownCounties = places ? [...new Set(Object.entries(places).filter(([st])=>!upState||st===upState).flatMap(([,v])=>Object.keys(v.counties)).filter(Boolean))].sort() : []
+  const needCounty = type!==SKIP && fileLoc && fileLoc.noCounty>0 && !upCounty.trim()
 
   async function go(){
     if(!built || !built.records.length || !name.trim()) return
+    if(needCounty) return setStatus({ok:false,t:'Pick which county this list is for, so it lands in the right tab.'})
     setBusy(true); setStatus({ok:true,t:'Starting…'})
     if(type===SKIP){
       try{
@@ -348,10 +407,11 @@ function Upload({leads,campaigns,isMobile,onDone,card,inp,btn,cap}){
       setBusy(false); return
     }
     try{
-      const r = await importList({ records:built.records, name, type, campaign, leads, onProgress:t=>setStatus({ok:true,t}) })
+      const r = await importList({ records:built.records, name, type, campaign, state:upState, county:upCounty, leads, onProgress:t=>setStatus({ok:true,t}) })
       setStatus({ok:true,done:true,t:'Stacked "'+name.trim()+'": '+r.total.toLocaleString()+' properties — '+r.fresh.toLocaleString()+' new, '+r.stacked.toLocaleString()+' were already on another list'+(r.leadsUpdated?' ('+r.leadsUpdated+' matching leads updated)':'')+'.'})
       setParsed(null); setFile(null)
-      onDone()
+      const mixed = fileLoc && fileLoc.co.length>1
+      onDone(mixed ? { state:upState||'', county:'' } : { state:upState||'', county:normCounty(upCounty) })
     }catch(er){ setStatus({ok:false,t:errText(er)}) }
     setBusy(false)
   }
@@ -374,8 +434,17 @@ function Upload({leads,campaigns,isMobile,onDone,card,inp,btn,cap}){
         <div style={{display:'grid',gridTemplateColumns:isMobile?'1fr':'1.4fr 1fr 1fr',gap:8}}>
           <div><div style={{...cap,marginBottom:4}}>List name</div><input value={name} onChange={e=>setName(e.target.value)} style={{...inp,width:'100%'}}/></div>
           <div><div style={{...cap,marginBottom:4}}>List type</div><select value={type} onChange={e=>setType(e.target.value)} style={{...inp,width:'100%',borderColor:type===SKIP?C.blue:C.line}}>{TYPE_NAMES.map(t=><option key={t}>{t}</option>)}<option value={SKIP}>Skip-trace results — add phones only</option></select></div>
-          <div><div style={{...cap,marginBottom:4}}>Campaign (county)</div><select value={campaign} onChange={e=>setCampaign(e.target.value)} style={{...inp,width:'100%'}}><option value="">None</option>{campaigns.map(c=><option key={c.id} value={String(c.id)}>{c.name}</option>)}</select></div>
+          <div><div style={{...cap,marginBottom:4}}>Campaign</div><select value={campaign} onChange={e=>setCampaign(e.target.value)} style={{...inp,width:'100%'}}><option value="">None</option>{campaigns.map(c=><option key={c.id} value={String(c.id)}>{c.name}</option>)}</select></div>
         </div>
+        {type!==SKIP && <div style={{display:'grid',gridTemplateColumns:isMobile?'1fr 1fr':'.7fr 1.4fr 2fr',gap:8,marginTop:8,alignItems:'end'}}>
+          <div><div style={{...cap,marginBottom:4}}>State</div><select value={upState} onChange={e=>setUpState(e.target.value)} style={{...inp,width:'100%'}}><option value="">—</option>{[...new Set([...STATES,'MD','OH',...(fileLoc?fileLoc.st.map(x=>x[0]):[])])].map(x=><option key={x} value={x}>{STATE_LABEL[x]||x}</option>)}</select></div>
+          <div><div style={{...cap,marginBottom:4}}>County</div><input list="ws-counties" value={upCounty} onChange={e=>{ setUpCounty(e.target.value); setStatus(null) }} placeholder="e.g. Duval" style={{...inp,width:'100%',borderColor:needCounty?C.amber:C.line}}/>
+            <datalist id="ws-counties">{knownCounties.map(c=><option key={c} value={c}/>)}</datalist></div>
+          <div style={{color:needCounty?C.amber:C.muted,fontSize:11.5,lineHeight:1.45,gridColumn:isMobile?'1/-1':'auto'}}>{!fileLoc ? '' :
+            fileLoc.co.length>1 ? 'This file covers '+fileLoc.co.length+' counties ('+fileLoc.co.slice(0,3).map(x=>x[0]).join(', ')+(fileLoc.co.length>3?'…':'')+') — each row goes to its own county'+(fileLoc.noCounty?'; the '+fileLoc.noCounty.toLocaleString()+' rows with no county go to the one you pick.':'.') :
+            fileLoc.noCounty===0 ? 'The file says '+fileLoc.co[0][0]+' County for every row.' :
+            needCounty ? 'Which county is this list for? It files every property under that county tab.' : 'Every property files under '+normCounty(upCounty)+' County.'}</div>
+        </div>}
         {type===SKIP ? <div style={{marginTop:10,fontSize:12.5,color:C.blue,background:C.blue+'12',border:'1px solid '+C.blue+'44',borderRadius:8,padding:'8px 11px',lineHeight:1.5}}>Phones and emails in this file are added to properties you already have (matched by address). No new properties or lists are created, and new numbers also go onto any matching leads.</div>
           : overlap!==null && overlap>=0.6 && <div style={{marginTop:10,fontSize:12.5,color:C.cream,background:C.amber+'12',border:'1px solid '+C.amber+'44',borderRadius:8,padding:'8px 11px',lineHeight:1.5}}>{Math.round(overlap*100)}% of these addresses are already in your stack. If this is a skip-trace return, <span onClick={()=>setType(SKIP)} style={{color:C.orange,cursor:'pointer',fontWeight:700}}>just add the phone numbers →</span> Otherwise stacking it as a new list is fine.</div>}
 

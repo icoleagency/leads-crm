@@ -47,7 +47,10 @@ export function addrKey(address, zip, city){
 export const leadKey = (address, city) => { const a=normAddr(address); return a ? a+'|'+normAddr(city) : '' }
 
 const STATE_NAMES = { 'NEW JERSEY':'NJ', FLORIDA:'FL', DELAWARE:'DE', PENNSYLVANIA:'PA', 'NEW YORK':'NY', MARYLAND:'MD' }
-const normState = s => { const u=String(s||'').trim().toUpperCase(); return STATE_NAMES[u] || u.slice(0,2) }
+export const normState = s => { const u=String(s||'').trim().toUpperCase(); return STATE_NAMES[u] || u.slice(0,2) }
+// "DUVAL COUNTY", "duval co." and "Duval" all become "Duval", so a county is one bucket.
+export const normCounty = c => String(c||'').replace(/\s+(county|cnty|co\.?|parish)$/i,'').replace(/\s+/g,' ').trim()
+  .toLowerCase().replace(/(^|[\s-])\S/g, m=>m.toUpperCase())
 // Spreadsheet-safe CSV cell: text starting with = + - @ could run as a formula in Excel.
 export const csvCell = v => { const t = String(v??''); return '"'+(/^[=+\-@\t\r]/.test(t) ? "'"+t : t).replace(/"/g,'""')+'"' }
 export function normPhone(p){
@@ -163,7 +166,7 @@ export function buildRecords(rows, map){
     if(owner2 && owner2.toLowerCase()!==owner.toLowerCase()) data.co_owner = owner2
     if(data.value && data.equity!==undefined && data.loan===undefined) data.loan = Math.max(0, data.value - data.equity)
     const rec = { addr_key:key, address:street.replace(/\s+/g,' ').trim(), city, state:normState(st),
-      zip:(zip.match(/\d{5}/)||[''])[0], county:g('county'), owner_name:owner, mailing, phones, emails, data }
+      zip:(zip.match(/\d{5}/)||[''])[0], county:normCounty(g('county')), owner_name:owner, mailing, phones, emails, data }
     const prev = out.get(key)
     out.set(key, prev ? mergeFields(prev, rec) : rec)
   }
@@ -333,7 +336,10 @@ export async function matchShare(records){
 // ---------- import ----------
 const chunks = (a,n) => Array.from({length:Math.ceil(a.length/n)},(_,i)=>a.slice(i*n,i*n+n))
 
-export async function importList({records, name, type, campaign, leads, onProgress=()=>{}}){
+export async function importList({records, name, type, campaign, state, county, leads, onProgress=()=>{}}){
+  // The state and county you picked fill in any row whose file doesn't say.
+  const defState = state ? normState(state) : '', defCounty = normCounty(county)
+  records = records.map(r=>({ ...r, state:r.state||defState, county:r.county||defCounty }))
   const { data:list, error:le } = await supabase.from('property_lists')
     .insert([{ name:name.trim(), type, campaign:campaign||null, rows_in_file:records.length }]).select().single()
   if(le) throw le
@@ -414,7 +420,8 @@ export function queryProps(f, from, to){
   if(f.noPhone) q = q.eq('has_phone', false)
   if(f.min>1) q = q.gte('stack', f.min)
   if(f.type) q = q.contains('list_types', [f.type])
-  if(f.state) q = q.eq('state', f.state)
+  if(f.state) q = f.state==='none' ? q.or('state.is.null,state.eq.') : q.eq('state', f.state)
+  if(f.county) q = f.county==='none' ? q.or('county.is.null,county.eq.') : q.ilike('county', f.county.replace(/[%_*,()]/g,'')+'%')
   if(f.campaign) q = f.campaign==='none' ? q.is('campaign', null) : q.eq('campaign', f.campaign)
   if(f.phone) q = q.eq('has_phone', true)
   if(f.hideLeads) q = q.is('lead_id', null)
@@ -432,12 +439,28 @@ export async function fetchAllMatching(f, cap=5000){
   }
   return all
 }
-export async function fetchStackStats(){
-  const head = () => supabase.from('properties').select('id',{count:'exact',head:true})
+export async function fetchStackStats(loc={}){
+  const head = () => {
+    let q = supabase.from('properties').select('id',{count:'exact',head:true})
+    if(loc.state) q = loc.state==='none' ? q.or('state.is.null,state.eq.') : q.eq('state', loc.state)
+    if(loc.county) q = loc.county==='none' ? q.or('county.is.null,county.eq.') : q.ilike('county', loc.county.replace(/[%_*,()]/g,'')+'%')
+    return q
+  }
   const rs = await Promise.all([head(), head().gte('stack',2), head().gte('stack',3), head().gte('stack',4), head().eq('has_phone',true), head().gte('score',70), head().eq('has_phone',false), head().is('score',null)])
   const bad = rs.find(r=>r.error); if(bad) throw bad.error
   const [total,s2,s3,s4,phones,hot,noPhone,unscored] = rs.map(r=>r.count||0)
   return { total, s2, s3, s4, phones, hot, noPhone, unscored }
+}
+// How many properties sit in each state and county: { FL:{ n, counties:{ Duval:n, '':n } }, '':{…} }
+export async function fetchLocations(){
+  const rows = await fetchAllRows(()=>supabase.from('properties').select('state,county').order('id'))
+  const out = {}
+  for(const r of rows||[]){
+    const st = r.state ? normState(r.state) : '', co = normCounty(r.county)
+    const s = out[st] ||= { n:0, counties:{} }
+    s.n++; s.counties[co] = (s.counties[co]||0)+1
+  }
+  return out
 }
 export async function fetchLists(){
   const { data, error } = await supabase.from('property_lists').select('*').order('created_at',{ascending:false})
