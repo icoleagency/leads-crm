@@ -544,6 +544,17 @@ export async function updateProperty(id, patch){
   const { error } = await supabase.from('properties').update({ ...patch, updated_at:new Date().toISOString() }).eq('id', id)
   if(error) throw error
 }
+// Move many properties into a state + county at once (100 per request).
+export async function setCounty(ids, { state, county }, onProgress=()=>{}){
+  const patch = { county:normCounty(county), updated_at:new Date().toISOString(), ...(state ? { state:normState(state) } : {}) }
+  let done = 0
+  for(const part of chunks(ids, 100)){
+    const { error } = await supabase.from('properties').update(patch).in('id', part)
+    if(error) throw error
+    done += part.length; onProgress('Moved '+done.toLocaleString()+' of '+ids.length.toLocaleString()+'…')
+  }
+  return done
+}
 // Signals we can read straight off the record (no extra data needed).
 export function propertySignals(p){
   const a = analyzeProperty(p), out = []

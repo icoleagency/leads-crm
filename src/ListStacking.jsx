@@ -3,7 +3,7 @@ import { money, STAGE } from './leadModel'
 import { ResearchLinks } from './LeadPanels'
 import { campaignName } from './team'
 import { TYPE_NAMES, guessType, STACK_COLOR, FIELDS, MAIN_FIELDS, autoMap, parseCsv, buildRecords, importList,
-  queryProps, fetchAllMatching, fetchStackStats, fetchLocations, normCounty, fetchLists, removeList, syncLeadStacks, sendToLeads, updateProperty, propertySignals, downloadCsv, stackErr, fmtPhone,
+  queryProps, fetchAllMatching, fetchStackStats, fetchLocations, normCounty, setCounty, fetchLists, removeList, syncLeadStacks, sendToLeads, updateProperty, propertySignals, downloadCsv, stackErr, fmtPhone,
   rescore, scoreProperty, scoreLabel, skipTraceCsv, appendContacts, matchShare } from './stacking'
 
 const C = {
@@ -164,6 +164,8 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
         onDone={to=>{ if(to) setLoc(to); refresh(); reloadLeads() }} card={card} inp={inp} btn={btn} cap={cap}/>}
 
       {places && Object.keys(places).length>0 && <LocTabs places={places} loc={loc} setLoc={setLoc} isMobile={isMobile}/>}
+      {loc.county==='none' && <CountyFixer loc={loc} places={places} scope={scoped(BLANK_F)} isMobile={isMobile} card={card} inp={inp} btn={btn}
+        onMoved={to=>{ if(to) setLoc(to); refresh() }}/>}
 
       {stats &&
       <div style={{display:'grid',gridTemplateColumns:isMobile?'1fr 1fr':'repeat(4,1fr)',gap:10,marginBottom:14}}>
@@ -272,6 +274,57 @@ export default function ListStacking({leads,campaigns,reloadLeads,openLead,isMob
         ))}
       </div>}
       </>}
+    </div>
+  )
+}
+
+// On the "No county" tab: group those properties by city and move each group (or all) into a county.
+function CountyFixer({loc,places,scope,isMobile,card,inp,btn,onMoved}){
+  const [rows,setRows] = useState(null)
+  const [pick,setPick] = useState({})            // city -> county typed
+  const [allTo,setAllTo] = useState('')
+  const [stateTo,setStateTo] = useState(loc.state&&loc.state!=='none'?loc.state:'')
+  const [busy,setBusy] = useState(false)
+  const [msg,setMsg] = useState(null)
+  useEffect(()=>{ let live = true
+    fetchAllMatching(scope, 50000).then(r=>{ if(live) setRows(r) }).catch(e=>live && setMsg({ok:false,t:e.message}))
+    return ()=>{ live = false } },[loc.state, loc.county]) // eslint-disable-line react-hooks/exhaustive-deps
+  if(!rows) return <div style={{...card,marginBottom:12,color:C.muted,fontSize:13}}>{msg?msg.t:'Loading properties with no county…'}</div>
+  if(!rows.length) return null
+  const groups = Object.values(rows.reduce((g,p)=>{ const k = (p.city||'No city').trim()+'|'+(p.state||''); (g[k] ||= { city:(p.city||'No city').trim(), state:p.state||'', ids:[], zips:new Set() }).ids.push(p.id); if(p.zip) g[k].zips.add(p.zip); return g },{}))
+    .sort((a,b)=>b.ids.length-a.ids.length)
+  const known = places ? [...new Set(Object.entries(places).filter(([st])=>!stateTo||st===stateTo).flatMap(([,v])=>Object.keys(v.counties)).filter(Boolean))].sort() : []
+  async function move(ids, county, label){
+    if(!county.trim()) return setMsg({ok:false,t:'Type the county first.'})
+    if(!confirm('Move '+ids.length.toLocaleString()+' propert'+(ids.length===1?'y':'ies')+(label?' in '+label:'')+' to '+normCounty(county)+' County'+(stateTo?', '+stateTo:'')+'?')) return
+    setBusy(true); setMsg(null)
+    try{
+      await setCounty(ids, { state:stateTo, county }, t=>setMsg({ok:true,t}))
+      const left = rows.filter(r=>!ids.includes(r.id)); setRows(left)
+      setMsg({ok:true,t:'Moved '+ids.length.toLocaleString()+' to '+normCounty(county)+' County.'+(left.length?' '+left.length.toLocaleString()+' still need a county.':'')})
+      onMoved(left.length ? null : { state:stateTo||loc.state, county:normCounty(county) })
+    }catch(e){ setMsg({ok:false,t:e.message}) }
+    setBusy(false)
+  }
+  return (
+    <div style={{...card,borderColor:C.amber+'66',marginBottom:12}}>
+      <datalist id="ws-fix-counties">{known.map(c=><option key={c} value={c}/>)}</datalist>
+      <div style={{fontWeight:700,fontSize:14}}>Give these {rows.length.toLocaleString()} properties a county</div>
+      <div style={{color:C.muted,fontSize:12.5,marginTop:3,lineHeight:1.5}}>They're grouped by city, so you can move a whole town at once. Type the county (or pick one you already have) and hit Move.</div>
+      <div style={{display:'grid',gridTemplateColumns:isMobile?'1fr':'.6fr 1.4fr auto',gap:8,marginTop:12,alignItems:'center'}}>
+        <select value={stateTo} onChange={e=>setStateTo(e.target.value)} style={inp}><option value="">Keep each state</option>{['FL','NJ','DE','PA','MD','OH'].map(x=><option key={x} value={x}>{STATE_LABEL[x]||x}</option>)}</select>
+        <input list="ws-fix-counties" value={allTo} onChange={e=>setAllTo(e.target.value)} placeholder={'Move all '+rows.length.toLocaleString()+' to county…'} style={inp}/>
+        <button disabled={busy} onClick={()=>move(rows.map(r=>r.id), allTo, '')} style={btn(true)}>Move all</button>
+      </div>
+      <div style={{marginTop:10,maxHeight:320,overflowY:'auto',borderTop:'1px solid '+C.line}}>
+        {groups.map(g=>{ const k = g.city+'|'+g.state; return (
+          <div key={k} style={{display:'grid',gridTemplateColumns:isMobile?'1fr auto':'1.4fr 1.4fr auto',gap:8,alignItems:'center',padding:'8px 0',borderBottom:'1px solid '+C.line}}>
+            <div style={{minWidth:0,gridColumn:isMobile?'1/-1':'auto'}}><span style={{fontWeight:600,fontSize:13}}>{g.city}{g.state?', '+g.state:''}</span> <span style={{color:C.muted,fontSize:12}}>· {g.ids.length.toLocaleString()} · ZIP {[...g.zips].slice(0,3).join(', ')||'—'}</span></div>
+            <input list="ws-fix-counties" value={pick[k]||''} onChange={e=>setPick({...pick,[k]:e.target.value})} placeholder="County" style={{...inp,padding:'6px 9px',fontSize:12.5}}/>
+            <button disabled={busy} onClick={()=>move(g.ids, pick[k]||'', g.city)} style={{...btn(false),padding:'6px 12px'}}>Move</button>
+          </div>) })}
+      </div>
+      {msg && <div style={{marginTop:10,fontSize:12.5,color:msg.ok?C.green:C.red}}>{msg.t}</div>}
     </div>
   )
 }
