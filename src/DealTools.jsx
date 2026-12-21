@@ -3,6 +3,7 @@ import { money, stageOf } from './leadModel'
 import { getCaller } from './activity'
 import { STEP_IDEAS, STEP_DUE, addDays, fmtDay, dueState, daysLate, negoOf, addNego, removeNego, offerPlan, nextStepOf, setNext, completeNext, OFFER_FU, checklistOf, toggleClose, LOST_REASONS, CHECK_BACK, loseLead, reasonLabel } from './deals'
 import { patchLead, STAGE } from './leadModel'
+import { ContractsSection } from './ContractTools'
 
 const C = {
   navy:'#0b1826', ink:'#081019', panel:'#102434', panel2:'#0d1f2e', line:'#1d3a4a',
@@ -285,6 +286,10 @@ export function DealPanel({lead,activity,reloadLeads}){
       {showNego && <>
         <div style={h}>Offer &amp; negotiation</div>
         <NegotiationEditor lead={lead} stage={stage} activity={activity} onSaved={reloadLeads}/>
+      </>}
+      {['offer','contract','assigned'].includes(stage) && <>
+        <div style={h}>Contracts</div>
+        <ContractsSection lead={lead} onSaved={reloadLeads}/>
       </>}
       {inContract && <>
         <div style={h}>Contract to close</div>
